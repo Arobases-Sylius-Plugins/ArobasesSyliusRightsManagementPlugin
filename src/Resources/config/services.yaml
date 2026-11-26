@@ -31,6 +31,10 @@ services:
 
   arobases_sylius_rights_management_plugin.checker.admin_route_checker:
     class: Arobases\SyliusRightsManagementPlugin\Access\Checker\AdminRouteChecker
+    arguments:
+      - '@request_stack'
+      - '@router'
+      - '%sylius_admin.path_name%'
 
   arobases_sylius_rights_management_plugin.checker.admin_user_access_checker:
     class: Arobases\SyliusRightsManagementPlugin\Access\Checker\AdminUserAccessChecker

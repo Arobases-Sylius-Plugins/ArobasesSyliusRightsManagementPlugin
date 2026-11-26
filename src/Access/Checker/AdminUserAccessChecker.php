@@ -10,20 +10,23 @@ use Arobases\SyliusRightsManagementPlugin\Entity\Role;
 use Symfony\Component\Routing\RouterInterface;
 use Symfony\Component\Security\Core\User\UserInterface;
 
+/**
+ * The route name is matched against the patterns of the role rights: the whole route collection
+ * is never loaded (RouterInterface::getRouteCollection() reloads every routing file, it is not cached).
+ */
 class AdminUserAccessChecker implements AdminUserAccessCheckerInterface
 {
-    private RouterInterface $router;
+    /** @var \WeakMap<Role, array<string, bool>> */
+    private \WeakMap $decisionsByRole;
 
-    private array $arrayListAllRoutes;
-
-    /** @var \WeakMap<Role, array<string, true>> */
-    private \WeakMap $authorizedRoutesByRole;
-
+    /**
+     * The router is not used anymore, the argument is kept for backward compatibility.
+     *
+     * @phpstan-ignore constructor.unusedParameter
+     */
     public function __construct(RouterInterface $router)
     {
-        $this->router = $router;
-        $this->arrayListAllRoutes = $this->router->getRouteCollection()->all();
-        $this->authorizedRoutesByRole = new \WeakMap();
+        $this->decisionsByRole = new \WeakMap();
     }
 
     public function isUserGranted(UserInterface $adminUser, string $routeName): bool
@@ -37,65 +40,57 @@ class AdminUserAccessChecker implements AdminUserAccessCheckerInterface
             return false;
         }
 
-        return isset($this->getRoleAuthorizedRoutes($role)[$routeName]);
+        // Cached per role and per request: the admin menu calls this checker for every menu item
+        $decisions = $this->decisionsByRole[$role] ?? [];
+        if (!isset($decisions[$routeName])) {
+            $decisions[$routeName] = $this->isRoleGranted($role, $routeName);
+            $this->decisionsByRole[$role] = $decisions;
+        }
+
+        return $decisions[$routeName];
+    }
+
+    private function isRoleGranted(Role $role, string $routeName): bool
+    {
+        /** @var Right $right */
+        foreach ($role->getRights() as $right) {
+            if ($this->isRightGranted($right, $routeName)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
-     * Resolved once per role and per request: the admin menu calls this checker for every menu item.
-     *
-     * @return array<string, true>
+     * A right grants the routes matching one of its routes, except the ones matching one of its excluded routes.
      */
-    private function getRoleAuthorizedRoutes(Role $role): array
+    private function isRightGranted(Right $right, string $routeName): bool
     {
-        if (isset($this->authorizedRoutesByRole[$role])) {
-            return $this->authorizedRoutesByRole[$role];
-        }
-
-        $authorizedRoutes = [];
-        /** @var Right $right */
-        foreach ($role->getRights() as $right) {
-            $authorizedRoutes = array_merge($this->getRightAuthorizedRoutes($right), $authorizedRoutes);
-        }
-
-        return $this->authorizedRoutesByRole[$role] = array_fill_keys($authorizedRoutes, true);
+        return $this->matchesAny($right->getRoutes() ?? [], $routeName) &&
+            !$this->matchesAny($right->getExcludedRoutes() ?? [], $routeName);
     }
 
-    private function getRightAuthorizedRoutes(Right $right): array
+    private function matchesAny(array $patterns, string $routeName): bool
     {
-        $authorizedRoutes = [];
-        $excludedRoutes = [];
-        foreach ($right->getRoutes() ?? [] as $route) {
-            $authorizedRoutes = array_merge($this->resolveRoutes($route), $authorizedRoutes);
-        }
-
-        foreach ($right->getExcludedRoutes() ?? [] as $toExclude) {
-            $excludedRoutes = array_merge($this->resolveRoutes($toExclude), $excludedRoutes);
-        }
-
-        foreach ($authorizedRoutes as $key => $exclude) {
-            if (in_array($exclude, $excludedRoutes)) {
-                unset($authorizedRoutes[$key]);
+        foreach ($patterns as $pattern) {
+            if (preg_match($this->toRegex($pattern), $routeName)) {
+                return true;
             }
         }
 
-        return $authorizedRoutes;
+        return false;
     }
 
-    private function resolveRoutes(string $routeName): array
+    /**
+     * "sylius_admin_product_*" matches the route names starting with "sylius_admin_product".
+     */
+    private function toRegex(string $pattern): string
     {
-        if (strpos($routeName, '*')) {
-            $routeName = substr($routeName, 0, -2);
-        }
-        $routeName = '/^' . $routeName . '/';
-        $routes = $this->arrayListAllRoutes;
-        $authorizedRoutes = [];
-
-        foreach ($routes as $route => $value) {
-            if (preg_match($routeName, $route)) {
-                $authorizedRoutes[] = $route;
-            }
+        if (strpos($pattern, '*')) {
+            $pattern = substr($pattern, 0, -2);
         }
 
-        return $authorizedRoutes;
+        return '/^' . $pattern . '/';
     }
 }
